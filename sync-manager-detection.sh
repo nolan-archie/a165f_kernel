@@ -33,8 +33,8 @@ tree_hash() {
 
 clone_pinned_source() {
   local url="$1"
-  git clone --filter=blob:none --no-checkout --single-branch \
-    --branch "$SUKISU_BRANCH" "$url" "$WORK_DIR/upstream" >/dev/null 2>&1 || return 1
+  git clone --quiet --filter=blob:none --no-checkout --single-branch \
+    --branch "$SUKISU_BRANCH" "$url" "$WORK_DIR/upstream" || return 1
 
   if ! git -C "$WORK_DIR/upstream" cat-file -e "$SUKISU_COMMIT^{commit}" 2>/dev/null; then
     git -C "$WORK_DIR/upstream" fetch --quiet --no-tags origin "$SUKISU_COMMIT" || return 1
@@ -44,13 +44,73 @@ clone_pinned_source() {
 }
 
 SOURCE_URL=""
-if ! clone_pinned_source "$SUKISU_PRIMARY_URL"; then
+SOURCE_DESCRIPTION=""
+REMOTE_SOURCE_FOUND=0
+declare -A SEEN_SOURCE_URLS=()
+for source_url in "$SUKISU_PRIMARY_URL" "$SUKISU_DOCUMENTED_PRIMARY_URL" "$SUKISU_MIRROR_URL"; do
+  [[ -z "$source_url" || -n "${SEEN_SOURCE_URLS[$source_url]:-}" ]] && continue
+  SEEN_SOURCE_URLS[$source_url]=1
   rm -rf "$WORK_DIR/upstream"
-  echo "[sync] Primary did not provide $SUKISU_COMMIT; using Codeberg mirror."
-  clone_pinned_source "$SUKISU_MIRROR_URL" || {
-    echo "[ERROR] Could not fetch SukiSU Nova $SUKISU_BRANCH at $SUKISU_COMMIT from either source." >&2
+  echo "[sync] Trying $source_url for $SUKISU_COMMIT..."
+  if clone_pinned_source "$source_url"; then
+    REMOTE_SOURCE_FOUND=1
+    SOURCE_DESCRIPTION="$source_url"
+    break
+  fi
+  echo "[sync] $source_url did not provide the pinned commit."
+done
+
+if [[ "$REMOTE_SOURCE_FOUND" -eq 0 ]]; then
+  # Keep weekly builds independent of upstream hosting availability. The
+  # checked-in snapshot is tied to the same immutable commit and already has
+  # the reviewed Linux 5.10/SUSFS compatibility adaptations applied.
+  VENDORED_ROOT="$ROOT_DIR/kernel-5.10/KernelSU"
+  VENDORED_KERNEL="$VENDORED_ROOT/kernel"
+  SNAPSHOT_META="$VENDORED_ROOT/UPSTREAM"
+  if ! grep -Fxq "Commit: $SUKISU_COMMIT" "$SNAPSHOT_META" 2>/dev/null || \
+     [[ ! -f "$VENDORED_ROOT/LICENSE" || ! -f "$VENDORED_ROOT/.gitignore" ]]; then
+    echo "[ERROR] No remote supplied $SUKISU_COMMIT and the checked-in SukiSU snapshot is missing or pinned to another commit." >&2
     exit 1
-  }
+  fi
+
+  for required in Kconfig Makefile ksu.c include/uapi/supercall.h \
+                  manager/throne_tracker.c manager/pkg_observer.c \
+                  feature/sucompat.c supercall/supercall.c selinux/sepolicy.c \
+                  selinux/rules.c downstream/slow_avc_audit_defs.h \
+                  feature/selinux_hide.c feature/selinux_hide_arm64.c; do
+    if [[ ! -f "$VENDORED_KERNEL/$required" ]]; then
+      echo "[ERROR] Pinned SukiSU snapshot is missing kernel/$required." >&2
+      exit 1
+    fi
+  done
+
+  # This is an already-adapted snapshot, not a fresh upstream checkout. Check
+  # its compatibility sentinels before allowing it to stand in for the remote.
+  if grep -Fq 'guarded_mutex_lock(&throne_tracker_mutex)' "$VENDORED_KERNEL/manager/throne_tracker.c" || \
+     ! grep -Fq 'KSU_BUILD_COMMIT' "$VENDORED_KERNEL/Makefile" || \
+     ! grep -Fq 'REPO_BRANCH := builtin-new' "$VENDORED_KERNEL/Makefile" || \
+     ! grep -Fq 'defined(CMD_SUSFS_SET_PRIORITY_UID_FILTER)' "$VENDORED_KERNEL/manager/pkg_observer.c" || \
+     ! grep -Fq 'defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)' "$VENDORED_KERNEL/manager/pkg_observer.c" || \
+     ! grep -Fq '#ifdef CMD_SUSFS_SET_SUS_PATH_UID_FILTER' "$VENDORED_KERNEL/supercall/supercall.c" || \
+     ! grep -Fq '#ifdef CMD_SUSFS_SET_PRIORITY_UID_FILTER' "$VENDORED_KERNEL/supercall/supercall.c" || \
+     ! grep -Fq 'CONFIG_KSU_SUSFS_V24_SELINUX_TABLES' "$VENDORED_KERNEL/selinux/sepolicy.c" || \
+     ! grep -Fq 'struct selinux_policy *backup_sepolicy;' "$VENDORED_KERNEL/selinux/rules.c" || \
+     ! grep -Fq 'extern bool ksu_selinux_hide_enabled __read_mostly;' "$VENDORED_KERNEL/downstream/slow_avc_audit_defs.h" || \
+     ! grep -Fq 'bool ksu_selinux_hide_enabled __read_mostly = true;' "$VENDORED_KERNEL/feature/selinux_hide.c" || \
+     ! grep -Fq 'bool ksu_selinux_hide_enabled __read_mostly;' "$VENDORED_KERNEL/feature/selinux_hide_arm64.c" || \
+     ! grep -Fq 'The 5.10 SUSFS call sites run before user_path_at()' "$VENDORED_KERNEL/feature/sucompat.c"; then
+    echo "[ERROR] No remote supplied $SUKISU_COMMIT and the checked-in snapshot lacks its reviewed compatibility adaptations." >&2
+    exit 1
+  fi
+
+  rm -rf "$WORK_DIR/upstream"
+  mkdir -p "$WORK_DIR/upstream"
+  cp -a "$VENDORED_KERNEL" "$WORK_DIR/upstream/kernel"
+  cp "$VENDORED_ROOT/LICENSE" "$WORK_DIR/upstream/LICENSE"
+  cp "$VENDORED_ROOT/.gitignore" "$WORK_DIR/upstream/.gitignore"
+  SOURCE_URL=""
+  SOURCE_DESCRIPTION="checked-in compatibility-patched snapshot"
+  echo "[sync] All remotes were unavailable; using the checked-in $SUKISU_COMMIT snapshot."
 fi
 
 UPSTREAM_DIR="$WORK_DIR/upstream/kernel"
@@ -125,16 +185,16 @@ AFTER_HASH="$(tree_hash)"
 
 # This checkout carried a nested clone of the old fork. Keep its local origin
 # aligned with the source used for this vendored tree, without changing files.
-if [[ -d "$KSU_ROOT/.git" ]] && git -C "$KSU_ROOT" remote get-url origin >/dev/null 2>&1; then
+if [[ -n "$SOURCE_URL" && -d "$KSU_ROOT/.git" ]] && git -C "$KSU_ROOT" remote get-url origin >/dev/null 2>&1; then
   git -C "$KSU_ROOT" remote set-url origin "$SOURCE_URL"
 fi
 
 if [[ "$BEFORE_HASH" == "$AFTER_HASH" ]]; then
   CHANGED=0
-  echo "[sync] SukiSU Nova $SUKISU_BRANCH is already at $SUKISU_COMMIT with local compatibility patches."
+  echo "[sync] SukiSU Nova $SUKISU_BRANCH is already at $SUKISU_COMMIT with local compatibility patches ($SOURCE_DESCRIPTION)."
 else
   CHANGED=1
-  echo "[sync] Vendored SukiSU Nova $SUKISU_BRANCH at $SUKISU_COMMIT."
+  echo "[sync] Synced SukiSU Nova $SUKISU_BRANCH at $SUKISU_COMMIT from $SOURCE_DESCRIPTION."
 fi
 
 echo "CHANGED=$CHANGED" >> "${GITHUB_OUTPUT:-/dev/stdout}"
