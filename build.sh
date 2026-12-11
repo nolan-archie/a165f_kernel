@@ -264,29 +264,27 @@ build_kernel() {
     log_info "Building kernel"
     cd "${SCRIPT_DIR}/kernel" || die "Cannot access kernel directory"
 
-    ./build/build.sh 2>&1 | tee "${SCRIPT_DIR}/build.log"
-    local build_result=${PIPESTATUS[0]}
+    local boot_img="${SCRIPT_DIR}/out/target/product/a16/obj/KERNEL_OBJ/boot.img"
+    local kernel_img_gz="${SCRIPT_DIR}/out/target/product/a16/obj/KERNEL_OBJ/kernel-5.10/arch/arm64/boot/Image.gz"
+    local build_result=0
+
+    # Existing outputs can make a failed incremental build look successful.
+    # Remove only the two generated targets that are required for this package.
+    rm -f -- "${boot_img}" "${kernel_img_gz}"
+    ./build/build.sh || build_result=$?
 
     cd "${SCRIPT_DIR}" || die "Cannot return to script directory"
 
     if [[ ${build_result} -ne 0 ]]; then
-        log_warn "Build script returned error ${build_result}, checking outputs"
-        local boot_img="${SCRIPT_DIR}/out/target/product/a16/obj/KERNEL_OBJ/boot.img"
-        local kernel_img_gz="${SCRIPT_DIR}/out/target/product/a16/obj/KERNEL_OBJ/kernel-5.10/arch/arm64/boot/Image.gz"
-
-        if [[ -f "${boot_img}" || -f "${kernel_img_gz}" ]]; then
-            log_success "Build artifacts found, continuing"
-        else
-            die "Build failed, no artifacts found"
-        fi
+        die "Kernel build failed with exit code ${build_result}; refusing to package old or partial outputs"
     fi
 
     mkdir -p "${SCRIPT_DIR}/dist"
-    local boot_img="${SCRIPT_DIR}/out/target/product/a16/obj/KERNEL_OBJ/boot.img"
-    local kernel_img_gz="${SCRIPT_DIR}/out/target/product/a16/obj/KERNEL_OBJ/kernel-5.10/arch/arm64/boot/Image.gz"
-
-    [[ -f "${boot_img}" ]] && cp "${boot_img}" "${SCRIPT_DIR}/dist/" && log_success "Copied boot.img"
-    [[ -f "${kernel_img_gz}" ]] && cp "${kernel_img_gz}" "${SCRIPT_DIR}/dist/" && log_success "Copied Image.gz"
+    [[ -s "${boot_img}" ]] || die "Build succeeded but produced no boot.img"
+    [[ -s "${kernel_img_gz}" ]] || die "Build succeeded but produced no Image.gz"
+    gzip -t "${kernel_img_gz}" || die "Build produced a corrupt Image.gz"
+    cp "${boot_img}" "${SCRIPT_DIR}/dist/" && log_success "Copied boot.img"
+    cp "${kernel_img_gz}" "${SCRIPT_DIR}/dist/" && log_success "Copied Image.gz"
 
     log_success "Kernel build complete"
 }
@@ -305,8 +303,10 @@ package_artifacts() {
     local package_name="${PACKAGE_PREFIX:-SukiSU-Nova}-A165F-${BUILD_KERNEL_VERSION}"
     log_info "Creating package with boot.img"
 
+    rm -f -- "${package_name}-packaged.zip"
     tar -cvf "${package_name}.tar" boot.img || die "Tar creation failed"
     zip -9 "${package_name}-packaged.zip" "${package_name}.tar" || die "Zip creation failed"
+    unzip -tq "${package_name}-packaged.zip" || die "Packaged zip failed integrity check"
     rm -f "${package_name}.tar" boot.img
 
     cd "${SCRIPT_DIR}" || die "Cannot return to script directory"
@@ -340,6 +340,24 @@ main() {
     log_info "====================================================================="
     log_info "Output: ${SCRIPT_DIR}/dist/${PACKAGE_PREFIX:-SukiSU-Nova}-A165F-${BUILD_KERNEL_VERSION}-packaged.zip"
 }
+
+if [[ "${BUILD_LOG_RELAY:-0}" != "1" ]]; then
+    # Run the actual build in a child so tee captures the complete log
+    # synchronously while preserving the build's exit status.
+    TEE_OPTIONS=()
+    if [[ "${BUILD_LOG_APPEND:-0}" == "1" ]]; then
+        TEE_OPTIONS=(-a)
+    fi
+    set +e
+    BUILD_LOG_RELAY=1 bash "${SCRIPT_DIR}/build.sh" "$@" 2>&1 | tee "${TEE_OPTIONS[@]}" "${SCRIPT_DIR}/build.log"
+    PIPELINE_STATUS=("${PIPESTATUS[@]}")
+    BUILD_EXIT=${PIPELINE_STATUS[0]}
+    TEE_EXIT=${PIPELINE_STATUS[1]:-0}
+    if [[ "${BUILD_EXIT}" -eq 0 && "${TEE_EXIT}" -ne 0 ]]; then
+        BUILD_EXIT=${TEE_EXIT}
+    fi
+    exit "${BUILD_EXIT}"
+fi
 
 trap 'log_error "Build failed at line $LINENO"' ERR
 main "$@"

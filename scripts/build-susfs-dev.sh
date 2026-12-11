@@ -20,6 +20,7 @@ BRANCH="susfs-dev"
 KERNEL_SRC_DIR="${KERNEL_SRC_DIR:-$REPO_ROOT/kernel-5.10}"
 KSU_DIR="${KSU_DIR:-$KERNEL_SRC_DIR/drivers/kernelsu}"
 SYNC_SCRIPT="$REPO_ROOT/sync-manager-detection.sh"
+SYMBOL_CHECK_SCRIPT="$REPO_ROOT/scripts/verify-susfs-symbols.sh"
 source "$REPO_ROOT/scripts/sukisu-upstream.env"
 KSU_SOURCE_LABEL="SukiSU Nova ($SUKISU_BRANCH @ ${SUKISU_COMMIT:0:8})"
 DEVICE="A165F"
@@ -48,27 +49,56 @@ fi
 # Shared Telegram helpers (send_telegram_html / send_build_card)
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-telegram.sh"
 
+BUILD_LOG="$REPO_ROOT/build.log"
+: > "$BUILD_LOG" || {
+  echo "[ERROR] Cannot create build log at $BUILD_LOG" >&2
+  exit 1
+}
+
+log_build() {
+  printf '%s\n' "$*" | tee -a "$BUILD_LOG"
+}
+
+run_logged() {
+  "$@" 2>&1 | tee -a "$BUILD_LOG"
+  local -a pipeline_status=("${PIPESTATUS[@]}")
+  local command_status="${pipeline_status[0]}"
+  local tee_status="${pipeline_status[1]:-0}"
+  if [ "$command_status" -ne 0 ]; then
+    return "$command_status"
+  fi
+  return "$tee_status"
+}
+
 # ============================ Step 1: sync manager files =======================
 if [ ! -f "$SYNC_SCRIPT" ]; then
-  echo "[ERROR] sync-manager-detection.sh not found at $SYNC_SCRIPT" >&2
+  log_build "[ERROR] sync-manager-detection.sh not found at $SYNC_SCRIPT"
+  exit 1
+fi
+if [ ! -f "$SYMBOL_CHECK_SCRIPT" ]; then
+  log_build "[ERROR] SUSFS precompile check not found at $SYMBOL_CHECK_SCRIPT"
   exit 1
 fi
 if [ ! -d "$KSU_DIR" ]; then
-  echo "[ERROR] KSU_DIR '$KSU_DIR' does not exist." >&2
+  log_build "[ERROR] KSU_DIR '$KSU_DIR' does not exist."
   exit 1
 fi
 
-echo "[update] Syncing SukiSU Nova builtin-new at $SUKISU_COMMIT..."
+log_build "[update] Syncing SukiSU Nova builtin-new at $SUKISU_COMMIT..."
 SYNC_EXIT=0
-bash "$SYNC_SCRIPT" "$KSU_DIR" || SYNC_EXIT=$?
+run_logged bash "$SYNC_SCRIPT" "$KSU_DIR" || SYNC_EXIT=$?
 if [ "$SYNC_EXIT" -ne 0 ]; then
-  echo "[update] SukiSU source sync failed (exit $SYNC_EXIT); build will be skipped."
+  log_build "[update] SukiSU source sync failed (exit $SYNC_EXIT); build will be skipped."
 fi
 # Verify the current upstream SukiSU API after syncing its UAPI and event
 # handlers. Unsupported API changes stop the weekly build before publishing.
 COMPAT_EXIT="$SYNC_EXIT"
 if [ "$SYNC_EXIT" -eq 0 ]; then
-  bash "$REPO_ROOT/scripts/apply-sukisu-manager-uapi.sh" "$REPO_ROOT" || COMPAT_EXIT=$?
+  run_logged bash "$REPO_ROOT/scripts/apply-sukisu-manager-uapi.sh" "$REPO_ROOT" || COMPAT_EXIT=$?
+fi
+if [ "$COMPAT_EXIT" -eq 0 ]; then
+  log_build "[verify] Checking SukiSU SUSFS symbols and Linux 5.10 pathname ABIs..."
+  run_logged bash "$SYMBOL_CHECK_SCRIPT" "$KERNEL_SRC_DIR" "$KSU_DIR" || COMPAT_EXIT=$?
 fi
 
 # ============================ Step 2: build ====================================
@@ -78,21 +108,36 @@ export BUILD_KERNEL_VERSION="$RUN_TAG"
 export PACKAGE_PREFIX="SukiSU-Nova"
 export KSU_BUILD_REF="$SUKISU_BRANCH"
 export KSU_BUILD_COMMIT="$SUKISU_COMMIT"
-echo "[build] BUILD_KERNEL_VERSION=$BUILD_KERNEL_VERSION"
+log_build "[build] BUILD_KERNEL_VERSION=$BUILD_KERNEL_VERSION"
 
+BUILD_STARTED=0
 if [ "$COMPAT_EXIT" -eq 0 ]; then
+  BUILD_STARTED=1
+  export BUILD_LOG_APPEND=1
   set +e
   ./build.sh
   BUILD_EXIT=$?
   set -e
 else
-  echo "[build] Skipping compile because SukiSU Manager compatibility could not be applied."
+  log_build "[build] Skipping compile because SukiSU Manager compatibility could not be applied."
   BUILD_EXIT="$COMPAT_EXIT"
 fi
 
+DIST_ZIP="$REPO_ROOT/dist/${PACKAGE_PREFIX}-A165F-${RUN_TAG}-packaged.zip"
+if [ "$BUILD_EXIT" -eq 0 ] && [ ! -s "$DIST_ZIP" ]; then
+  log_build "[verify] Build returned success but the expected package is missing or empty: $DIST_ZIP"
+  BUILD_EXIT=1
+fi
+if [ "$BUILD_EXIT" -ne 0 ]; then
+  DIST_ZIP=""
+fi
+
 # ============================ Step 3: verify =================================
-DOT_CONFIG="${DOT_CONFIG_OVERRIDE:-}"
-if [ -z "$DOT_CONFIG" ]; then
+DOT_CONFIG=""
+if [ "$BUILD_STARTED" -eq 1 ] && [ "$BUILD_EXIT" -eq 0 ]; then
+  DOT_CONFIG="${DOT_CONFIG_OVERRIDE:-}"
+fi
+if [ "$BUILD_STARTED" -eq 1 ] && [ "$BUILD_EXIT" -eq 0 ] && [ -z "$DOT_CONFIG" ]; then
   for candidate in \
     "$REPO_ROOT/out/target/product/a16/obj/KERNEL_OBJ/.config" \
     "$REPO_ROOT/out/target/product/a16/obj/KERNEL_OBJ/kernel-5.10/.config"
@@ -101,7 +146,13 @@ if [ -z "$DOT_CONFIG" ]; then
   done
   [ -z "$DOT_CONFIG" ] && DOT_CONFIG="$(find "$REPO_ROOT/out" -maxdepth 6 -name ".config" 2>/dev/null | head -n1 || true)"
 fi
-echo "[verify] Using .config: ${DOT_CONFIG:-none found}"
+if [ "$BUILD_EXIT" -eq 0 ] && { [ -z "$DOT_CONFIG" ] || [ ! -s "$DOT_CONFIG" ]; }; then
+  log_build "[verify] Build returned success but no usable .config was found."
+  BUILD_EXIT=1
+  DIST_ZIP=""
+  DOT_CONFIG=""
+fi
+log_build "[verify] Using .config: ${DOT_CONFIG:-none found}"
 
 # KSU version
 KSU_VERSION_DISPLAY="$SUKISU_BRANCH @ ${SUKISU_COMMIT:0:12}"
@@ -175,12 +226,13 @@ fi
 # Kernel version
 KERNEL_FULL_VERSION="unknown"
 IMAGE_PATH="$REPO_ROOT/out/target/product/a16/obj/KERNEL_OBJ/kernel-5.10/arch/arm64/boot/Image.gz"
-if [ -f "$IMAGE_PATH" ]; then
+if [ "$BUILD_EXIT" -eq 0 ] && [ -s "$IMAGE_PATH" ]; then
   KERNEL_FULL_VERSION="$(zcat "$IMAGE_PATH" 2>/dev/null | strings | grep -m1 'Linux version' || echo unknown)"
 fi
 
 # Write clean info file for GitHub Release
 INFO_FILE="$REPO_ROOT/build-info.env"
+if [ "$BUILD_EXIT" -eq 0 ]; then
 {
   echo "## Build Info"
   echo ""
@@ -211,12 +263,11 @@ INFO_FILE="$REPO_ROOT/build-info.env"
   echo "---"
   echo "Built: $(date -u '+%Y-%m-%d %H:%M UTC')"
 } > "$INFO_FILE"
+fi
 
 # ============================ Step 4: notify + outputs =========================
-DIST_ZIP="$(find "$REPO_ROOT/dist" -maxdepth 1 -name '*-packaged.zip' 2>/dev/null | sort | tail -n1 || true)"
-
 if [ "$BUILD_EXIT" -eq 0 ] && [ -n "$DIST_ZIP" ]; then
-  echo "[build] SUCCESS — $DIST_ZIP"
+  log_build "[build] SUCCESS — $DIST_ZIP"
   echo "status=success" >> "${GITHUB_OUTPUT:-/dev/stdout}"
   echo "artifact_path=$DIST_ZIP" >> "${GITHUB_OUTPUT:-/dev/stdout}"
   echo "run_tag=$RUN_TAG" >> "${GITHUB_OUTPUT:-/dev/stdout}"
@@ -234,7 +285,7 @@ if [ "$BUILD_EXIT" -eq 0 ] && [ -n "$DIST_ZIP" ]; then
   # Success ping is now sent by the workflow's "final Telegram ping" step,
   # once the real release download link exists — no premature/linkless card here.
 else
-  echo "[build] FAILED (exit $BUILD_EXIT, artifact: ${DIST_ZIP:-none})"
+  log_build "[build] FAILED (exit $BUILD_EXIT, artifact: ${DIST_ZIP:-none})"
   echo "status=failure" >> "${GITHUB_OUTPUT:-/dev/stdout}"
   LOG_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPO}/actions/runs/${GITHUB_RUN_ID:-}"
   send_build_card "failure" ""
