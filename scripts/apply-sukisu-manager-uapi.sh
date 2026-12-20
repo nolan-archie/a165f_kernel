@@ -53,8 +53,23 @@ path.write_text(source[:start] + function + source[end + 2:])
 PY
 
 uapi_version="$(sed -nE 's/^[[:space:]]*#define[[:space:]]+KERNEL_SU_UAPI_VERSION[[:space:]]+([0-9]+).*/\1/p' "$HEADER" | head -n1)"
-if [[ "$uapi_version" != 6 ]]; then
-  echo "[compat] Expected SukiSU builtin-new UAPI v6, found '${uapi_version:-missing}'." >&2
+if [[ "$uapi_version" == 6 ]]; then
+  python3 - "$HEADER" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+old = "#define KERNEL_SU_UAPI_VERSION 6"
+new = "// 7: Nova Manager 3.0.0-r1 UAPI handshake; builtin-new retains its v6 ioctl set\n#define KERNEL_SU_UAPI_VERSION 7"
+if source.count(old) != 1:
+    raise SystemExit("[compat] Expected exactly one UAPI v6 definition to update.")
+path.write_text(source.replace(old, new, 1))
+PY
+  uapi_version=7
+fi
+if [[ "$uapi_version" != 7 ]]; then
+  echo "[compat] Expected SukiSU builtin-new UAPI v7 for Nova Manager 3.0.0-r1, found '${uapi_version:-missing}'." >&2
   exit 1
 fi
 
