@@ -157,6 +157,16 @@ log_build "[verify] Using .config: ${DOT_CONFIG:-none found}"
 # KSU version
 KSU_VERSION_DISPLAY="$SUKISU_BRANCH @ ${SUKISU_COMMIT:0:12}"
 
+# Surface the kernel UAPI in build metadata so a manager/kernel mismatch is
+# visible when checking a released artifact.
+KSU_UAPI_VERSION="unknown"
+UAPI_HEADER="$KSU_DIR/include/uapi/supercall.h"
+if [ -f "$UAPI_HEADER" ]; then
+  KSU_UAPI_VERSION="$(sed -nE 's/^[[:space:]]*#define[[:space:]]+KERNEL_SU_UAPI_VERSION[[:space:]]+([0-9]+).*/\1/p' "$UAPI_HEADER" | head -n1)"
+  [ -n "$KSU_UAPI_VERSION" ] || KSU_UAPI_VERSION="unknown"
+fi
+log_build "[verify] KernelSU UAPI: ${KSU_UAPI_VERSION}"
+
 # EXPECTED_HASH / EXPECTED_SIZE — robust parsing
 MANAGER_EXPECTED_HASH="unknown"
 MANAGER_EXPECTED_SIZE="unknown"
@@ -246,6 +256,7 @@ if [ "$BUILD_EXIT" -eq 0 ]; then
   echo "| **Kernel** | $kver_short |"
 
   [ "${KSU_VERSION_DISPLAY:-unknown}" != "unknown" ] && echo "| **KSU Version** | $KSU_VERSION_DISPLAY |"
+  [ "$KSU_UAPI_VERSION" != "unknown" ] && echo "| **Kernel UAPI** | $KSU_UAPI_VERSION |"
   [ "$HOOK_TYPE" != "unknown" ] && echo "| **Hook** | $HOOK_TYPE |"
   [ "$SUSFS_VERSION" != "unknown" ] && echo "| **SuSFS** | $SUSFS_VERSION |"
   [ "$MANAGER_EXPECTED_HASH" != "unknown" ] && echo "| **Manager Hash** | \`${MANAGER_EXPECTED_HASH:0:16}...\` |"
