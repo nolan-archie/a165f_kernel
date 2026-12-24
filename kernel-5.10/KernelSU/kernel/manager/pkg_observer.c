@@ -12,12 +12,11 @@
  */
 
 /*
- * ! this is on inode_rename, NOT fsnotify
- * we have access to LSM and overhead is way lower.
- * we watch one file, check ifs on the same parent inode.
- * a few int compare and a ptr compare. thats it.
- * as for throne tracker, we just async it by hand
- * by offloading it to a kthread.
+ * Package-list observation runs in the rename path, not fsnotify. Depending
+ * on the hook configuration it is called by inode_rename or by the targeted
+ * vfs_rename fallback used on Samsung 5.10.
+ * Overhead is low: we watch one file and check its parent inode.
+ * The throne tracker is offloaded to a kthread.
  * reuses code from: https://github.com/tiann/KernelSU/blob/v1.0.5/kernel/core_hook.c#L188
  */
 
@@ -119,4 +118,10 @@ static inline void ksu_rename_observer(struct dentry *old_dentry, struct dentry 
 slow_path:
 	ksu_rename_observer_slow(old_dentry, new_dentry);
 	return;
+}
+
+/* Called after vfs_rename completes when automatic LSM hooks are disabled. */
+void ksu_handle_vfs_rename(struct dentry *old_dentry, struct dentry *new_dentry)
+{
+	ksu_rename_observer(old_dentry, new_dentry);
 }

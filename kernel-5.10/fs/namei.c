@@ -4532,6 +4532,11 @@ SYSCALL_DEFINE2(link, const char __user *, oldname, const char __user *, newname
  *	   ->i_mutex on parents, which works but leads to some truly excessive
  *	   locking].
  */
+#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_LSM_SECURITY_HOOKS)
+extern void ksu_handle_vfs_rename(struct dentry *old_dentry,
+				  struct dentry *new_dentry);
+#endif
+
 int vfs_rename(struct inode *old_dir, struct dentry *old_dentry,
 	       struct inode *new_dir, struct dentry *new_dentry,
 	       struct inode **delegated_inode, unsigned int flags)
@@ -4674,6 +4679,14 @@ out:
 			fsnotify_move(new_dir, old_dir, &old_dentry->d_name,
 				      new_is_dir, NULL, new_dentry);
 		}
+#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_LSM_SECURITY_HOOKS)
+		/*
+		 * The filesystem rename and dcache move have both completed. Invoke
+		 * the package observer here because Samsung's security/security.c
+		 * does not call SukiSU's manual inode_rename hook.
+		 */
+		ksu_handle_vfs_rename(old_dentry, new_dentry);
+#endif
 	}
 	release_dentry_name_snapshot(&old_name);
 
