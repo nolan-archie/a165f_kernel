@@ -55,9 +55,58 @@ jobs:
             exit 1
           fi
           caption="$(printf 'KernelSU-Next Manager APK\nSource: %s\nBuild: https://github.com/nolan-archie/KernelSU-Next2/actions/runs/%s' "$SOURCE_REF" "$BUILD_RUN_ID")"
-          response="$(curl --fail --silent --show-error \
-            -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
-            -F "chat_id=${TELEGRAM_CHAT_ID}" \
-            -F "document=@${APK}" \
-            -F "caption=${caption}")"
-          printf '%s' "$response" | python3 -c 'import json,sys; data=json.load(sys.stdin); print("Telegram accepted the Manager APK" if data.get("ok") else "Telegram rejected the upload: " + str(data.get("description", "unknown error"))); sys.exit(0 if data.get("ok") else 1)'
+          export APK_PATH="$APK" APK_CAPTION="$caption"
+          python3 - <<'PY'
+          import json
+          import mimetypes
+          import os
+          import pathlib
+          import sys
+          import urllib.error
+          import urllib.request
+          import uuid
+
+          apk_path = pathlib.Path(os.environ["APK_PATH"])
+          boundary = "----ksunext-" + uuid.uuid4().hex
+          body = bytearray()
+
+          def add_field(name, value):
+              body.extend(f"--{boundary}\r\n".encode())
+              body.extend(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode())
+              body.extend(str(value).encode())
+              body.extend(b"\r\n")
+
+          add_field("chat_id", os.environ["TELEGRAM_CHAT_ID"])
+          add_field("caption", os.environ["APK_CAPTION"])
+          filename = apk_path.name.replace('"', "_")
+          content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+          body.extend(f"--{boundary}\r\n".encode())
+          body.extend(
+              f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'.encode()
+          )
+          body.extend(f"Content-Type: {content_type}\r\n\r\n".encode())
+          body.extend(apk_path.read_bytes())
+          body.extend(f"\r\n--{boundary}--\r\n".encode())
+
+          url = "https://api.telegram.org/bot" + os.environ["TELEGRAM_BOT_TOKEN"] + "/sendDocument"
+          request = urllib.request.Request(
+              url,
+              data=body,
+              headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=180) as response:
+                  result = json.load(response)
+          except urllib.error.HTTPError as error:
+              try:
+                  result = json.loads(error.read())
+              except Exception:
+                  print(f"Telegram HTTP error {error.code}", file=sys.stderr)
+                  raise
+
+          if not result.get("ok"):
+              print("Telegram rejected the upload: " + str(result.get("description", "unknown error")), file=sys.stderr)
+              sys.exit(1)
+          print("Telegram accepted the Manager APK")
+          PY
