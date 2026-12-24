@@ -78,18 +78,15 @@ jobs:
             -d disable_web_page_preview="false" \
             --data-urlencode "text=${TEXT}" >/dev/null
 
-      - name: Trigger KernelSU-Next2 manager build
-        # Only the main branch pins KernelSU-Next; susfs-dev uses SukiSU-Ultra
-        # and has nothing to do with the manager app, so it's excluded here.
+      - name: Sync KernelSU-Next2, build Manager, and send APK
+        # This runs after the main kernel build. The sync job fast-forwards/merges
+        # Pershoot's dev branch before the Manager build uses KernelSU-Next2/dev.
         if: matrix.branch == 'main' && steps.build.outputs.status == 'success'
         env:
-          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
-        run: |
-          curl -s -X POST \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/nolan-archie/KernelSU-Next2/dispatches \
-            -d '{"event_type":"kernel-build-complete"}'
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN || secrets.PAT_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: bash scripts/build-and-send-manager.sh
 
       - name: Upload build log as workflow artifact
         if: always()
