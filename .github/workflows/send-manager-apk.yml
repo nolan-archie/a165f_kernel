@@ -49,10 +49,15 @@ jobs:
             echo "Downloaded artifact contains no APK files" >&2
             exit 1
           fi
+          ls -lh -- "$APK"
+          if [ ! -r "$APK" ]; then
+            echo "Downloaded APK is not readable" >&2
+            exit 1
+          fi
           caption="$(printf 'KernelSU-Next Manager APK\nSource: %s\nBuild: https://github.com/nolan-archie/KernelSU-Next2/actions/runs/%s' "$SOURCE_REF" "$BUILD_RUN_ID")"
           response="$(curl --fail --silent --show-error \
             -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
             -F "chat_id=${TELEGRAM_CHAT_ID}" \
-            -F "document=@${APK};type=application/vnd.android.package-archive" \
+            -F "document=@${APK}" \
             -F "caption=${caption}")"
           printf '%s' "$response" | python3 -c 'import json,sys; data=json.load(sys.stdin); print("Telegram accepted the Manager APK" if data.get("ok") else "Telegram rejected the upload: " + str(data.get("description", "unknown error"))); sys.exit(0 if data.get("ok") else 1)'
