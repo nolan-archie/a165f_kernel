@@ -20,7 +20,7 @@ jobs:
     steps:
       - name: Download Manager APK artifact
         env:
-          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN || secrets.PAT_TOKEN }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
