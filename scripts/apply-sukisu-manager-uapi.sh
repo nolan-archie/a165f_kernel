@@ -69,9 +69,38 @@ PY
   uapi_version=7
 fi
 if [[ "$uapi_version" != 7 ]]; then
-  echo "[compat] Expected SukiSU builtin-new UAPI v7 for Nova Manager 3.0.0-r1, found '${uapi_version:-missing}'." >&2
+  echo "[compat] Expected SukiSU builtin-new UAPI v7 for Nova Manager ${SUKISU_MANAGER_VERSION}, found '${uapi_version:-missing}'." >&2
   exit 1
 fi
+
+# The manager rejects a driver with a different numeric version. The sync
+# step copies source files without their git history, so Kbuild can silently
+# fall back to VERSION_BASE (30000). Make the manager-matched version explicit
+# while preserving the normal upstream calculation for other build callers.
+if [[ ! "$SUKISU_KSU_VERSION" =~ ^[0-9]+$ ]]; then
+  echo "[compat] Invalid SukiSU kernel version code: $SUKISU_KSU_VERSION" >&2
+  exit 1
+fi
+python3 - "$MAKEFILE" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+matches = list(re.finditer(r"^(KSU_VERSION\s*:=\s*)(.+)$", source, re.MULTILINE))
+if len(matches) != 1:
+    raise SystemExit(
+        f"[compat] Expected one KSU_VERSION assignment in {path}, found {len(matches)}."
+    )
+
+match = matches[0]
+rhs = match.group(2)
+if "KSU_BUILD_VERSION" not in rhs:
+    rhs = f"$(if $(strip $(KSU_BUILD_VERSION)),$(KSU_BUILD_VERSION),{rhs})"
+    source = source[:match.start(2)] + rhs + source[match.end(2):]
+    path.write_text(source)
+PY
 
 if ! grep -Eq '^#define[[:space:]]+KSU_IOCTL_EXTENSION\b' "$EXT_HEADER" || \
    ! grep -Eq 'KSU_EXTENSION_DYNAMIC_MANAGER[[:space:]]*=[[:space:]]*3' "$EXT_HEADER" || \
@@ -113,4 +142,4 @@ then
   exit 1
 fi
 
-echo "[compat] Verified SukiSU Nova $SUKISU_BRANCH at $SUKISU_COMMIT, UAPI v$uapi_version, dynamic-manager extension, and manager identity."
+echo "[compat] Verified SukiSU Nova $SUKISU_BRANCH at $SUKISU_COMMIT, driver $SUKISU_KSU_VERSION, UAPI v$uapi_version, dynamic-manager extension, and manager identity."

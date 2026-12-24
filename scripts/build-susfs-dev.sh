@@ -108,7 +108,9 @@ export BUILD_KERNEL_VERSION="$RUN_TAG"
 export PACKAGE_PREFIX="SukiSU-Nova"
 export KSU_BUILD_REF="$SUKISU_BRANCH"
 export KSU_BUILD_COMMIT="$SUKISU_COMMIT"
+export KSU_BUILD_VERSION="$SUKISU_KSU_VERSION"
 log_build "[build] BUILD_KERNEL_VERSION=$BUILD_KERNEL_VERSION"
+log_build "[build] SukiSU driver $KSU_BUILD_VERSION / Manager v$SUKISU_MANAGER_VERSION / UAPI 7"
 
 BUILD_STARTED=0
 if [ "$COMPAT_EXIT" -eq 0 ]; then
@@ -121,6 +123,11 @@ if [ "$COMPAT_EXIT" -eq 0 ]; then
 else
   log_build "[build] Skipping compile because SukiSU Manager compatibility could not be applied."
   BUILD_EXIT="$COMPAT_EXIT"
+fi
+
+if [ "$BUILD_EXIT" -eq 0 ] && ! grep -Fq -- "-- SukiSU version: ${SUKISU_KSU_VERSION} [" "$BUILD_LOG"; then
+  log_build "[verify] Expected SukiSU driver version ${SUKISU_KSU_VERSION}; build did not report it."
+  BUILD_EXIT=1
 fi
 
 DIST_ZIP="$REPO_ROOT/dist/${PACKAGE_PREFIX}-A165F-${RUN_TAG}-packaged.zip"
@@ -237,7 +244,8 @@ fi
 KERNEL_FULL_VERSION="unknown"
 IMAGE_PATH="$REPO_ROOT/out/target/product/a16/obj/KERNEL_OBJ/kernel-5.10/arch/arm64/boot/Image.gz"
 if [ "$BUILD_EXIT" -eq 0 ] && [ -s "$IMAGE_PATH" ]; then
-  KERNEL_FULL_VERSION="$(zcat "$IMAGE_PATH" 2>/dev/null | strings | grep -m1 'Linux version' || echo unknown)"
+  KERNEL_FULL_VERSION="$(zcat "$IMAGE_PATH" 2>/dev/null | strings | grep 'Linux version' | sed -n '1p')"
+  [ -n "$KERNEL_FULL_VERSION" ] || KERNEL_FULL_VERSION="unknown"
 fi
 
 # Write clean info file for GitHub Release
@@ -256,6 +264,8 @@ if [ "$BUILD_EXIT" -eq 0 ]; then
   echo "| **Kernel** | $kver_short |"
 
   [ "${KSU_VERSION_DISPLAY:-unknown}" != "unknown" ] && echo "| **KSU Version** | $KSU_VERSION_DISPLAY |"
+  echo "| **KSU Driver Version** | $SUKISU_KSU_VERSION |"
+  echo "| **Manager Version** | $SUKISU_MANAGER_VERSION ($SUKISU_KSU_VERSION-7) |"
   [ "$KSU_UAPI_VERSION" != "unknown" ] && echo "| **Kernel UAPI** | $KSU_UAPI_VERSION |"
   [ "$HOOK_TYPE" != "unknown" ] && echo "| **Hook** | $HOOK_TYPE |"
   [ "$SUSFS_VERSION" != "unknown" ] && echo "| **SuSFS** | $SUSFS_VERSION |"
@@ -287,6 +297,7 @@ if [ "$BUILD_EXIT" -eq 0 ] && [ -n "$DIST_ZIP" ]; then
   echo "info_file=$INFO_FILE" >> "${GITHUB_OUTPUT:-/dev/stdout}"
   echo "kernel_short=$(_tg_short_kver 2>/dev/null || echo "${KERNEL_FULL_VERSION:-unknown}" | sed 's/Linux version //; s/ (.*//')" >> "${GITHUB_OUTPUT:-/dev/stdout}"
   echo "ksu_version=${KSU_VERSION_DISPLAY:-unknown}" >> "${GITHUB_OUTPUT:-/dev/stdout}"
+  echo "ksu_driver_version=$SUKISU_KSU_VERSION" >> "${GITHUB_OUTPUT:-/dev/stdout}"
   echo "susfs_version=${SUSFS_VERSION:-unknown}" >> "${GITHUB_OUTPUT:-/dev/stdout}"
   {
     echo "features_block<<TG_FEATURES_EOF"
